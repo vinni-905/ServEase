@@ -29,8 +29,9 @@ export default function App() {
   const [user, setUser] = useState(null);
 
   const [services, setServices] = useState([]);
-  const [categories, setCategories] = useState([]);
-  const [bookings, setBookings] = useState([]);
+const [categories, setCategories] = useState([]);
+const [bookings, setBookings] = useState([]);
+const [providerJobs, setProviderJobs] = useState([]);
 
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
@@ -71,28 +72,38 @@ export default function App() {
   };
 
   const restoreSession = async () => {
-    try {
-      const savedToken = await AsyncStorage.getItem(TOKEN_KEY);
-      const savedUser = await AsyncStorage.getItem(USER_KEY);
+  try {
+    const savedToken = await AsyncStorage.getItem(TOKEN_KEY);
+    const savedUser = await AsyncStorage.getItem(USER_KEY);
 
-      if (savedToken && savedUser) {
-        const parsedUser = JSON.parse(savedUser);
-        setToken(savedToken);
-        setUser(parsedUser);
+    if (savedToken && savedUser) {
+      const parsedUser = JSON.parse(savedUser);
 
-        if (parsedUser.role === "CUSTOMER") {
-          setScreen("home");
-          await loadCustomerData(savedToken);
-        } else {
-          await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY]);
-        }
+      if (
+        parsedUser.role !== "CUSTOMER" &&
+        parsedUser.role !== "PROVIDER"
+      ) {
+        await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY]);
+        return;
       }
-    } catch (error) {
-      console.log("Session restore:", error.message);
-    }
-  };
 
-  const loadCustomerData = async (authToken = token) => {
+      setToken(savedToken);
+      setUser(parsedUser);
+
+      if (parsedUser.role === "CUSTOMER") {
+        setScreen("home");
+        await loadCustomerData(savedToken);
+      } else if (parsedUser.role === "PROVIDER") {
+        setScreen("provider");
+        await loadProviderJobs(savedToken);
+      }
+    }
+  } catch (error) {
+    console.log("Session restore:", error.message);
+  }
+};
+
+    const loadCustomerData = async (authToken = token) => {
     try {
       const [serviceData, categoryData, bookingData] = await Promise.all([
         api("/services", {}, authToken),
@@ -121,6 +132,55 @@ export default function App() {
       setMessage(error.message);
     }
   };
+
+  const loadProviderJobs = async (authToken = token) => {
+    try {
+      const data = await api(
+        "/bookings/provider/jobs",
+        {},
+        authToken
+      );
+
+      setProviderJobs(
+        Array.isArray(data)
+          ? data
+          : data.bookings || data.jobs || []
+      );
+    } catch (error) {
+      setMessage(error.message);
+    }
+  };
+
+  const updateProviderJob = async (bookingId, action) => {
+    setLoading(true);
+
+    try {
+      await api(`/bookings/${bookingId}/${action}`, {
+        method: "POST",
+      });
+
+      Alert.alert(
+        "Success",
+        action === "accept"
+          ? "Booking accepted successfully."
+          : action === "start"
+          ? "Job started successfully."
+          : "Job marked as completed."
+      );
+
+      await loadProviderJobs();
+    } catch (error) {
+      Alert.alert("Action failed", error.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+
+
+      
+  
+
 
   const handleAuth = async () => {
     if (!email.trim() || !password.trim()) {
@@ -169,6 +229,9 @@ export default function App() {
         throw new Error("Authentication token was not returned.");
       }
 
+     
+
+
       const loggedInUser = data.user;
 
       await AsyncStorage.setItem(TOKEN_KEY, data.token);
@@ -177,15 +240,18 @@ export default function App() {
       setToken(data.token);
       setUser(loggedInUser);
 
-      if (loggedInUser?.role !== "CUSTOMER") {
-        await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY]);
-        setToken("");
-        setUser(null);
-        throw new Error("Provider accounts must use the provider dashboard.");
-      }
-
-      setScreen("home");
-      await loadCustomerData(data.token);
+      if (loggedInUser?.role === "CUSTOMER") {
+  setScreen("home");
+  await loadCustomerData(data.token);
+} else if (loggedInUser?.role === "PROVIDER") {
+  setScreen("provider");
+  await loadProviderJobs(data.token);
+} else {
+  await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY]);
+  setToken("");
+  setUser(null);
+  throw new Error("This mobile app supports customer and provider accounts only.");
+}
     } catch (error) {
       setMessage(error.message);
     } finally {
@@ -669,7 +735,84 @@ export default function App() {
       </View>
     );
   }
+if (screen === "provider") {
+  return (
+    <View style={styles.page}>
+      <View style={styles.header}>
+        <View>
+          <Text style={styles.headerTitle}>Provider Dashboard</Text>
+          <Text style={styles.headerSubtitle}>
+            Hello, {user?.name || "Provider"}!
+          </Text>
+        </View>
 
+        <TouchableOpacity onPress={logout}>
+          <Text style={styles.logout}>Logout</Text>
+        </TouchableOpacity>
+      </View>
+
+      <ScrollView contentContainerStyle={styles.content}>
+        <Button
+          title="Refresh Jobs"
+          onPress={() => loadProviderJobs()}
+        />
+
+        {providerJobs.map((job) => (
+          <View key={job.id} style={styles.card}>
+            <Text style={styles.serviceName}>
+              {job.service?.name || "Home Service"}
+            </Text>
+
+            <Text style={styles.muted}>
+              Date: {String(job.date).slice(0, 10)}
+            </Text>
+            <Text style={styles.muted}>Slot: {job.slot}</Text>
+            <Text style={styles.muted}>Address: {job.address}</Text>
+            <Text style={styles.muted}>
+              Customer: {job.customer?.name || "Customer"}
+            </Text>
+
+            <Text
+              style={[
+                styles.status,
+                { color: statusColor(job.status) },
+              ]}
+            >
+              {job.status}
+            </Text>
+
+            {job.status === "PENDING" && !job.providerId && (
+              <Button
+                title="Accept Booking"
+                onPress={() => updateProviderJob(job.id, "accept")}
+              />
+            )}
+
+            {job.status === "ACCEPTED" && (
+              <Button
+                title="Start Job"
+                onPress={() => updateProviderJob(job.id, "start")}
+              />
+            )}
+
+            {job.status === "IN_PROGRESS" && (
+              <Button
+                title="Complete Job"
+                onPress={() => updateProviderJob(job.id, "complete")}
+              />
+            )}
+          </View>
+        ))}
+
+        {providerJobs.length === 0 && (
+          <Text style={styles.muted}>
+            No bookings available right now.
+          </Text>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
   return null;
 }
 
